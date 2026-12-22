@@ -2,6 +2,7 @@ import { LISTAS } from '../../config'
 import { actualizarEnBloque } from '../../graph/batch'
 import { listarGranjas, type GranjaSP } from '../../graph/catalogos'
 import { listarTodo } from '../../graph/client'
+import { consecutivoEnOtraGranja } from '../../graph/inspecciones'
 import { QUEUE_KEY } from '../../offline/cola'
 import { estado } from '../../state'
 import { showToast } from '../../ui/avisos'
@@ -182,13 +183,22 @@ function pintarFormulario(actual: string) {
     aviso.style.display = 'block'
     aviso.textContent = 'Revisando…'
     let ya: Reg[]
+    let ocupado: { granja_id: number; granja_nombre: string } | null = null
     try {
-      ya = await pulmonesDestino({ granja, consec })
+      // Consecutivo único: no puede quedar en dos granjas. Se ignoran la granja destino y, si el consecutivo
+      // no cambia, la de origen (sus pulmones son justamente los que se van a mover).
+      const excluir = consec === actual ? [granja.IdGranja, g0.IdGranja] : [granja.IdGranja]
+      ;[ya, ocupado] = await Promise.all([pulmonesDestino({ granja, consec }), consecutivoEnOtraGranja(consec, excluir)])
     } catch (e) {
       if (yo === turno) aviso.innerHTML = `<span class="adm-err">No se pudo revisar el destino: ${esc((e as Error).message)}</span>`
       return
     }
     if (yo !== turno) return // la persona siguió escribiendo
+    if (ocupado) {
+      const g = granjas.find((x) => x.IdGranja === ocupado!.granja_id)
+      aviso.innerHTML = `<span class="adm-err">⛔ El consecutivo <b>${esc(consec)}</b> ya está registrado en la granja <b>${esc(g ? nombre(g) : ocupado.granja_nombre)}</b>. Cada consecutivo es único y solo puede pertenecer a una granja. No se puede cambiar.</span>`
+      return
+    }
     const otraGranja = granja.IdGranja !== g0.IdGranja
     const que = otraGranja ? `la granja <b>${esc(nombre(granja))}</b>, consecutivo <b>${esc(consec)}</b>` : `el consecutivo <b>${esc(consec)}</b>`
     if (ya.length) {

@@ -1,5 +1,6 @@
-import { obtenerOrdenesExistentes } from '../../graph/inspecciones'
-import { ordenesLocalesPendientes } from '../../offline/cola'
+import { granjasActivas } from '../../catalogos/catalogoLocal'
+import { consecutivoEnOtraGranja, obtenerOrdenesExistentes } from '../../graph/inspecciones'
+import { leerCola, ordenesLocalesPendientes } from '../../offline/cola'
 import { estado, type SesionCaptura } from '../../state'
 import { showScreen, showToast } from '../../ui/avisos'
 import { resetAnimal } from './captura'
@@ -47,6 +48,42 @@ function ultimoLocal(gId: number | string, consec: string): number | null {
   const e = leerJSON<Record<string, { orden: number; ts: number }>>(ULTIMO_LOCAL_KEY, {})[`${gId}|${consec}`]
   return e ? e.orden : null
 }
+
+/* ══ CONSECUTIVO ÚNICO ══
+   Cada consecutivo se genera una sola vez: no puede repetirse en otra granja. Se revisa en SharePoint
+   y, sin señal, con lo que hay en este celular (pendientes sin subir y consecutivos capturados aquí). */
+
+const nombreGranja = (id: number | string, interno = '') =>
+  granjasActivas().find((g) => String(g.id) === String(id))?.v || interno || `granja ${id}`
+
+/** Otra granja que ya usa este consecutivo según ESTE celular, o null. */
+function consecutivoLocalEnOtraGranja(gId: number | string, consec: string): string | null {
+  const c = consec.trim()
+  const enCola = leerCola().find((i) => String(i.fields.consecutivo).trim() === c && String(i.fields.granja_id) !== String(gId))
+  if (enCola) return nombreGranja(enCola.fields.granja_id, String(enCola.fields.granja_nombre || ''))
+  const ult = leerJSON<Record<string, unknown>>(ULTIMO_LOCAL_KEY, {})
+  const k = Object.keys(ult).find((key) => { const [g, ...r] = key.split('|'); return r.join('|') === c && g !== String(gId) })
+  return k ? nombreGranja(k.split('|')[0]) : null
+}
+
+/** Busca en SharePoint y en este celular. `null` = libre; texto = nombre de la granja que ya lo tiene. Si SharePoint no responde, solo revisa el celular. */
+async function granjaQueYaTieneConsecutivo(gId: number | string, consec: string, silencioso = false): Promise<string | null> {
+  const local = consecutivoLocalEnOtraGranja(gId, consec)
+  if (local) return local
+  if (!navigator.onLine) return null
+  try {
+    const sp = await consecutivoEnOtraGranja(consec, [gId], silencioso)
+    return sp ? nombreGranja(sp.granja_id, sp.granja_nombre) : null
+  } catch (e) {
+    console.warn('No se pudo revisar si el consecutivo existe en otra granja:', (e as Error).message)
+    return null
+  }
+}
+
+const textoConsecutivoOcupado = (consec: string, otra: string) =>
+  `⛔ El consecutivo ${consec} ya está registrado en la granja ${otra}.\n\n` +
+  `Cada consecutivo es único y solo puede pertenecer a una granja. Revise el número.\n\n` +
+  `Si los pulmones quedaron en la granja equivocada, un administrador puede corregirlo en Administrar → Consecutivos.`
 
 /* ══ REANUDAR CAPTURA SIN TERMINAR ══ */
 
@@ -140,6 +177,13 @@ export async function actualizarOrdenSugerido() {
   const ultLocal = ultimoLocal(gId, consec)
 
   if (!navigator.onLine) {
+    const otraLocal = consecutivoLocalEnOtraGranja(gId, consec)
+    if (otraLocal) {
+      hint.style.color = 'var(--red)'
+      hint.style.fontWeight = '700'
+      hint.textContent = `⛔ El consecutivo ${consec} ya fue capturado en este equipo para la granja ${otraLocal}. Cada consecutivo es único: revise el número.`
+      return
+    }
     const cacheEntry = leerCacheOrden(gId, consec)
     const candidatos: number[] = []
     if (cacheEntry) candidatos.push(cacheEntry.maxOrden)
@@ -162,8 +206,14 @@ export async function actualizarOrdenSugerido() {
   const miToken = ++ordenCheckToken
   hint.textContent = 'Verificando último orden registrado...'
   try {
-    const ordenesSP = await obtenerOrdenesExistentes(gId, consec)
+    const [ordenesSP, otra] = await Promise.all([obtenerOrdenesExistentes(gId, consec), granjaQueYaTieneConsecutivo(gId, consec, true)])
     if (miToken !== ordenCheckToken) return
+    if (otra) {
+      hint.style.color = 'var(--red)'
+      hint.style.fontWeight = '700'
+      hint.textContent = `⛔ El consecutivo ${consec} ya está registrado en la granja ${otra}. Cada consecutivo es único: revise el número.`
+      return
+    }
     const maxSP = ordenesSP.length ? Math.max(...ordenesSP) : 0
     guardarCacheOrden(gId, consec, { maxOrden: maxSP, count: ordenesSP.length, ts: Date.now() })
 
@@ -222,6 +272,14 @@ export async function iniciarSesion() {
 
   const btn = document.querySelector('#s-sesion .btn-primary') as HTMLButtonElement
   const btnHtmlOriginal = btn.innerHTML
+
+  // Consecutivo único: si ya pertenece a otra granja, NO se deja continuar.
+  btn.disabled = true
+  btn.innerHTML = 'Verificando consecutivo...'
+  const otra = await granjaQueYaTieneConsecutivo(gId, consec)
+  btn.disabled = false
+  btn.innerHTML = btnHtmlOriginal
+  if (otra) { alert(textoConsecutivoOcupado(consec, otra)); return }
 
   // Lo que ya está en este celular: pendientes sin subir + último orden capturado aquí.
   const pendientesLocales = ordenesLocalesPendientes(gId, consec)

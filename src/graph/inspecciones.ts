@@ -50,6 +50,22 @@ export async function obtenerOrdenesExistentes(gId: number | string, consec: str
   return items.map((i) => parseInt(String(i.fields?.orden)) || 0)
 }
 
+/**
+ * Cada consecutivo es único: solo puede pertenecer a UNA granja. Devuelve la granja (otra distinta a las
+ * de `excluir`) que ya tiene registros con este consecutivo, o null si no hay ninguna.
+ */
+export async function consecutivoEnOtraGranja(consec: string, excluir: (number | string)[], silencioso?: boolean): Promise<{ granja_id: number; granja_nombre: string } | null> {
+  const otras = excluir.map((g) => ` and fields/granja_id ne ${parseInt(String(g))}`).join('')
+  const filtro = `fields/consecutivo eq '${String(consec).trim().replace(/'/g, "''")}'${otras}`
+  const items = await listarTodo<{ granja_id?: number | string; granja_nombre?: string }>(
+    LISTAS.INSPECCIONES,
+    `$filter=${encodeURIComponent(filtro)}&$expand=fields($select=granja_id,granja_nombre)&$top=1`,
+    silencioso,
+  )
+  const f = items[0]?.fields
+  return f ? { granja_id: parseInt(String(f.granja_id)) || 0, granja_nombre: String(f.granja_nombre || '') } : null
+}
+
 /** ¿Existe ya en SharePoint un registro con este IdLocal? (columna indexada: consulta rápida y exacta). */
 async function existeIdLocal(idLocal: string, silencioso?: boolean): Promise<boolean> {
   const filtro = `fields/IdLocal eq '${idLocal.replace(/'/g, "''")}'`
